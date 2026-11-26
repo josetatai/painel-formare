@@ -17,10 +17,12 @@ header('Content-Disposition: attachment; filename="vendas-' . $de . '-a-' . $ate
 $out = fopen('php://output', 'w');
 fwrite($out, "\xEF\xBB\xBF");
 fputcsv($out, ['Data', 'Hora', 'Produto', 'Quantidade', 'Valor (R$)', 'Líquido (R$)', 'Nome', 'WhatsApp', 'E-mail', 'Pagamento', 'Situação', 'Origem', 'Campanha', 'Pedido'], ';');
+// Um nome como "=HIPERLINK(...)" vindo do checkout não pode virar fórmula no Excel.
+$celula = fn($x) => is_string($x) && preg_match('/^[=+\-@\t\r]/', $x) ? "'" . $x : $x;
 while ($v = $s->fetch()) {
     $t = strtotime($v['criado_em']);
-    fputcsv($out, [date('d/m/Y', $t), date('H:i', $t), $v['produto'], $v['quantidade'],
+    fputcsv($out, array_map($celula, [date('d/m/Y', $t), date('H:i', $t), $v['produto'], $v['quantidade'],
         $v['valor_centavos'] !== null ? number_format($v['valor_centavos'] / 100, 2, ',', '') : '',
         $v['liquido_centavos'] !== null ? number_format($v['liquido_centavos'] / 100, 2, ',', '') : '',
-        $v['nome'], $v['whatsapp'], $v['email'], $v['pagamento'], $v['situacao'], $v['origem'], $v['campanha'], $v['pedido']], ';');
+        $v['nome'], $v['whatsapp'], $v['email'], $v['pagamento'], $v['situacao'], $v['origem'], $v['campanha'], $v['pedido']]), ';');
 }

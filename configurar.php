@@ -21,8 +21,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $senha = (string)($_POST['senha'] ?? '');
     $senha2 = (string)($_POST['senha2'] ?? '');
     $email = strtolower(trim((string)($_POST['email'] ?? '')));
-    if ($codigoUsado || !password_verify($codigo, CODIGO_PRIMEIRO_ACESSO_HASH)) {
-        registrar_tentativa();
+    if (bloqueado('codigo', 10)) {
+        $erro = 'Muitas tentativas erradas a partir desta conexão. Tente mais tarde.';
+    } elseif ($codigoUsado || !password_verify($codigo, CODIGO_PRIMEIRO_ACESSO_HASH)) {
+        registrar_tentativa('codigo');
         $erro = 'Código de acesso incorreto.';
     } elseif (mb_strlen($senha) < 10) {
         $erro = 'A senha precisa ter pelo menos 10 caracteres.';
@@ -33,12 +35,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         if (!$redefinir) salvar_ajuste('sal', bin2hex(random_bytes(16)));
         salvar_ajuste('usuario', $email);
-        salvar_ajuste('senha_hash', password_hash($senha, PASSWORD_DEFAULT));
         salvar_ajuste('codigo_usado', CODIGO_PRIMEIRO_ACESSO_HASH);
         salvar_ajuste('email', $email);
-        session_regenerate_id(true);
-        $_SESSION['ok'] = true;
-        $_SESSION['ate'] = time() + 8 * 3600;
+        trocar_senha($senha);
         header('Location: ./?aba=ajustes' . ($redefinir ? '' : '&novo=1'));
         exit;
     }

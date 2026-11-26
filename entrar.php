@@ -16,18 +16,21 @@ if (logado()) {
 $erro = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     conferir_form();
+    if (bloqueado('login')) {
+        $erro = 'Muitas tentativas erradas a partir desta conexão. Espere um pouco ou use "Esqueci a senha".';
+        goto tela;
+    }
     $usuario = strtolower(trim((string)($_POST['usuario'] ?? '')));
     $senha = (string)($_POST['senha'] ?? '');
     if (hash_equals(strtolower((string)ajuste('email', ajuste('usuario'))), $usuario) && password_verify($senha, (string)ajuste('senha_hash'))) {
-        session_regenerate_id(true);
-        $_SESSION['ok'] = true;
-        $_SESSION['ate'] = time() + 8 * 3600;
+        entrar_sessao();
         header('Location: ./');
         exit;
     }
-    registrar_tentativa();
+    registrar_tentativa('login');
     $erro = 'E-mail ou senha incorretos.';
 }
+tela:
 
 cabecalho('Entrar');
 ?>

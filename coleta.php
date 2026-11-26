@@ -35,6 +35,14 @@ if (!in_array($tipo, $tipos, true) || !$pagina) {
     exit;
 }
 
+// Limite por conexão (sem guardar o endereço): até 300 eventos por minuto. Impede encher o banco com dados falsos.
+$chaveIp = 'coleta|' . ip_hash();
+if (passou_limite($chaveIp, 300, 60)) {
+    http_response_code(429);
+    exit;
+}
+contar_limite($chaveIp);
+
 // Limite simples contra abuso: até 120 eventos por minuto por visitante.
 $visitante = campo($e['v'] ?? '', 40);
 $s = db()->prepare("SELECT COUNT(*) FROM eventos WHERE visitante = ? AND criado_em >= ?");

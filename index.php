@@ -72,14 +72,16 @@ if ($aba === 'ajustes' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $aviso = 'Metas salvas.';
     } elseif ($acao === 'email') {
         $e = strtolower(trim((string)($_POST['email'] ?? '')));
-        if (email_valido($e)) { salvar_ajuste('email', $e); salvar_ajuste('usuario', $e); $aviso = 'E-mail salvo. A partir de agora, entre com ' . $e . '.'; }
+        // Trocar o e-mail de login exige a senha atual: assim, ninguém troca o e-mail de recuperação com um acesso esquecido aberto.
+        if (!password_verify((string)($_POST['atual'] ?? ''), (string)ajuste('senha_hash'))) { registrar_tentativa('ajustes'); $aviso = 'Para trocar o e-mail, digite a sua senha atual.'; }
+        elseif (email_valido($e)) { salvar_ajuste('email', $e); salvar_ajuste('usuario', $e); $aviso = 'E-mail salvo. A partir de agora, entre com ' . $e . '.'; }
         else $aviso = 'E-mail inválido.';
     } elseif ($acao === 'senha') {
         $atual = (string)($_POST['atual'] ?? '');
         $nova = (string)($_POST['nova'] ?? '');
-        if (!password_verify($atual, (string)ajuste('senha_hash'))) $aviso = 'A senha atual está incorreta.';
+        if (!password_verify($atual, (string)ajuste('senha_hash'))) { registrar_tentativa('ajustes'); $aviso = 'A senha atual está incorreta.'; }
         elseif (mb_strlen($nova) < 10) $aviso = 'A nova senha precisa ter pelo menos 10 caracteres.';
-        else { salvar_ajuste('senha_hash', password_hash($nova, PASSWORD_DEFAULT)); $aviso = 'Senha trocada.'; }
+        else { trocar_senha($nova); $aviso = 'Senha trocada. Os outros aparelhos conectados foram desconectados.'; }
     }
 }
 
@@ -824,6 +826,7 @@ cabecalho($abas[$aba]);
     <form method="post" class="mt-4 flex flex-wrap gap-2 items-end">
       <input type="hidden" name="csrf" value="<?= h(token_form()) ?>"><input type="hidden" name="acao" value="email">
       <label class="grid gap-1 text-sm font-semibold text-navy w-full sm:w-80">E-mail <input name="email" type="email" required value="<?= h(ajuste('email')) ?>"></label>
+      <label class="grid gap-1 text-sm font-semibold text-navy w-full sm:w-auto">Senha atual <input name="atual" type="password" required autocomplete="current-password"></label>
       <button class="btn !py-2">Salvar</button>
     </form>
   </section>

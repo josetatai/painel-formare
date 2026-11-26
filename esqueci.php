@@ -9,7 +9,12 @@ $temEmail = email_valido((string)ajuste('email', ''));
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $temEmail) {
     conferir_form();
     $email = strtolower(trim((string)($_POST['email'] ?? '')));
-    if (hash_equals(strtolower((string)ajuste('email')), $email)) {
+    if (bloqueado('esqueci')) {
+        // Muitas tentativas com e-mail errado desta conexão: não envia nada.
+    } elseif (hash_equals(strtolower((string)ajuste('email')), $email) && passou_limite('email_reset', 3, 3600)) {
+        // Já foram enviados 3 links na última hora: não manda mais, para ninguém lotar a sua caixa de e-mail.
+    } elseif (hash_equals(strtolower((string)ajuste('email')), $email)) {
+        contar_limite('email_reset');
         $t = bin2hex(random_bytes(24));
         salvar_ajuste('reset_hash', hash('sha256', $t));
         salvar_ajuste('reset_ate', (string)(time() + 3600));
@@ -19,7 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $temEmail) {
             "\n\nClique no link abaixo para criar uma nova senha (vale por 1 hora e só pode ser usado uma vez):\n\n$link\n\n" .
             "Se não foi você, ignore este e-mail. Sua senha atual continua valendo.\n\nPainel Instituto Formare");
     } else {
-        registrar_tentativa();
+        registrar_tentativa('esqueci');
     }
     // A mensagem é sempre a mesma, para não revelar qual e-mail está cadastrado.
     $enviado = true;

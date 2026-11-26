@@ -15,12 +15,7 @@ if ($valido && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (mb_strlen($senha) < 10) $erro = 'A senha precisa ter pelo menos 10 caracteres.';
     elseif ($senha !== (string)($_POST['senha2'] ?? '')) $erro = 'As duas senhas não são iguais.';
     else {
-        salvar_ajuste('senha_hash', password_hash($senha, PASSWORD_DEFAULT));
-        salvar_ajuste('reset_hash', null);
-        salvar_ajuste('reset_ate', null);
-        session_regenerate_id(true);
-        $_SESSION['ok'] = true;
-        $_SESSION['ate'] = time() + 8 * 3600;
+        trocar_senha($senha);
         header('Location: ./');
         exit;
     }

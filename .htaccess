@@ -18,6 +18,7 @@ Options -Indexes
 </FilesMatch>
 RedirectMatch 404 /\.git
 RedirectMatch 404 /painel/dados(/.*)?$
+RedirectMatch 404 /painel/testes(/.*)?$
 
 <IfModule mod_headers.c>
   Header always set X-Robots-Tag "noindex, nofollow"

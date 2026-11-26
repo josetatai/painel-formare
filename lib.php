@@ -5,7 +5,19 @@ declare(strict_types=1);
 date_default_timezone_set('America/Sao_Paulo');
 ini_set('display_errors', '0');
 // O painel nunca pode ficar guardado no cache do CDN da Hostinger nem do navegador.
-if (!headers_sent()) { header('Cache-Control: no-store, no-cache, must-revalidate, private'); header('Pragma: no-cache'); header('CDN-Cache-Control: no-store'); header('X-LiteSpeed-Cache-Control: no-cache'); }
+if (!headers_sent()) {
+    header('Cache-Control: no-store, no-cache, must-revalidate, private'); header('Pragma: no-cache'); header('CDN-Cache-Control: no-store'); header('X-LiteSpeed-Cache-Control: no-cache');
+    // Segurança: o navegador só carrega o que o painel precisa, não deixa outro site abrir o painel dentro dele
+    // e não deixa um script estranho mandar dados para fora.
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com; "
+        . "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
+        . "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+    header('X-Frame-Options: DENY');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: no-referrer');
+    header('Strict-Transport-Security: max-age=31536000');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+}
 
 // Código de acesso de uso único (só o hash fica aqui; o código é entregue ao José).
 // Serve para o primeiro acesso e para redefinir usuário e senha. Depois de usado, não vale mais;
@@ -88,6 +100,8 @@ function db(): PDO
         );
         CREATE TABLE IF NOT EXISTS cache (chave TEXT PRIMARY KEY, valor TEXT, atualizado_em INTEGER);
         CREATE TABLE IF NOT EXISTS tentativas (ip TEXT, quando INTEGER);
+        CREATE TABLE IF NOT EXISTS limites (chave TEXT NOT NULL, quando INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_limites ON limites(chave, quando);
         CREATE TABLE IF NOT EXISTS carrinhos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             chave TEXT UNIQUE, criado_em TEXT, produto TEXT, nome TEXT, email TEXT, whatsapp TEXT, link_checkout TEXT, contatado_em TEXT
@@ -145,7 +159,29 @@ function iniciar_sessao(): void
 function logado(): bool
 {
     iniciar_sessao();
-    return !empty($_SESSION['ok']) && ($_SESSION['ate'] ?? 0) > time();
+    // A sessão vale só enquanto a senha não muda: trocar a senha derruba todos os outros acessos abertos.
+    return !empty($_SESSION['ok']) && ($_SESSION['ate'] ?? 0) > time()
+        && hash_equals((string)ajuste('sessao_versao', '1'), (string)($_SESSION['v'] ?? ''));
+}
+
+// Abre a sessão depois de um login ou de uma troca de senha.
+function entrar_sessao(): void
+{
+    iniciar_sessao();
+    session_regenerate_id(true);
+    $_SESSION['ok'] = true;
+    $_SESSION['ate'] = time() + 8 * 3600;
+    $_SESSION['v'] = (string)ajuste('sessao_versao', '1');
+}
+
+// Troca a senha e encerra todos os acessos abertos em outros aparelhos.
+function trocar_senha(string $nova): void
+{
+    salvar_ajuste('senha_hash', password_hash($nova, PASSWORD_DEFAULT));
+    salvar_ajuste('sessao_versao', bin2hex(random_bytes(8)));
+    salvar_ajuste('reset_hash', null);
+    salvar_ajuste('reset_ate', null);
+    entrar_sessao();
 }
 
 function exigir_login(): void
@@ -180,10 +216,31 @@ function conferir_form(): void
     }
 }
 
-function registrar_tentativa(): void
+function registrar_tentativa(string $acao = 'login'): void
 {
-    // Sem bloqueio por tempo: cada tentativa errada só demora 2 segundos, o que impede testar senhas em massa.
+    // Cada tentativa errada demora 2 segundos e fica contada por endereço de internet (sem guardar o endereço).
+    contar_limite($acao . '|' . ip_hash());
     sleep(2);
+}
+
+// Limites de uso: conta ações por chave numa janela de tempo.
+function contar_limite(string $chave): void
+{
+    db()->prepare('INSERT INTO limites (chave, quando) VALUES (?, ?)')->execute([$chave, time()]);
+    if (random_int(1, 50) === 1) db()->prepare('DELETE FROM limites WHERE quando < ?')->execute([time() - 86400]);
+}
+
+function passou_limite(string $chave, int $max, int $segundos): bool
+{
+    $s = db()->prepare('SELECT COUNT(*) FROM limites WHERE chave = ? AND quando > ?');
+    $s->execute([$chave, time() - $segundos]);
+    return (int)$s->fetchColumn() >= $max;
+}
+
+// Muitas tentativas erradas do mesmo lugar (bem acima do que uma pessoa erra): pausa curta para aquele endereço.
+function bloqueado(string $acao, int $max = 20, int $segundos = 3600): bool
+{
+    return passou_limite($acao . '|' . ip_hash(), $max, $segundos);
 }
 
 // Envia e-mail pelo servidor da Hostinger (remetente do próprio domínio).

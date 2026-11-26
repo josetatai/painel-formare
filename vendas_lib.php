@@ -37,10 +37,13 @@ function salvar_venda(array $linha): void
                VALUES (:pedido, :produto_id, :produto, :valor, :liquido, :situacao, :pagamento, :nome, :email, :whatsapp,
                 :origem, :campanha, :midia, :conteudo, :src, :sck, :criado_em, :aprovado_em, :atualizado_em)
                ON CONFLICT(pedido, produto_id) DO UPDATE SET
-                produto = excluded.produto, valor_centavos = COALESCE(excluded.valor_centavos, valor_centavos),
-                liquido_centavos = COALESCE(excluded.liquido_centavos, liquido_centavos), situacao = excluded.situacao,
-                pagamento = COALESCE(excluded.pagamento, pagamento), nome = excluded.nome, email = excluded.email,
-                whatsapp = excluded.whatsapp, origem = COALESCE(excluded.origem, origem), campanha = COALESCE(excluded.campanha, campanha),
+                produto = COALESCE(excluded.produto, produto), valor_centavos = COALESCE(excluded.valor_centavos, valor_centavos),
+                liquido_centavos = COALESCE(excluded.liquido_centavos, liquido_centavos),
+                situacao = CASE WHEN vendas.situacao IN (\'Pago\', \'Reembolsado\', \'Reembolso pendente\', \'Chargeback\')
+                                 AND excluded.situacao IN (\'Aguardando pagamento\', \'Recusado\', \'Cancelado\')
+                                THEN vendas.situacao ELSE excluded.situacao END,
+                pagamento = COALESCE(excluded.pagamento, pagamento), nome = COALESCE(excluded.nome, nome), email = COALESCE(excluded.email, email),
+                whatsapp = COALESCE(excluded.whatsapp, whatsapp), origem = COALESCE(excluded.origem, origem), campanha = COALESCE(excluded.campanha, campanha),
                 midia = COALESCE(excluded.midia, midia), conteudo = COALESCE(excluded.conteudo, conteudo),
                 src = COALESCE(excluded.src, src), sck = COALESCE(excluded.sck, sck),
                 aprovado_em = COALESCE(excluded.aprovado_em, aprovado_em), atualizado_em = excluded.atualizado_em')
