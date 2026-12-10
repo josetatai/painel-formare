@@ -178,7 +178,7 @@ cabecalho($abas[$aba]);
     // Seções da página nova (escura) do Livro Digital
     $secoesNovas = ['inicio' => 'Início (gancho)', 'dor' => 'A dor e o teste', 'promessa' => 'Promessa', 'mecanismo' => 'Como funciona',
         'volumes' => 'O que você leva', 'modelos' => 'Modelos', 'bonus' => 'Bônus', 'espie' => 'Espie por dentro',
-        'confianca' => 'Por que confiar', 'objecao' => 'Não uso IA', 'oferta' => 'Preço (bloco de compra)', 'faq' => 'Perguntas', 'final' => 'Convite final'];
+        'confianca' => 'Por que confiar', 'objecao' => 'Com ou sem IA', 'oferta' => 'Preço (bloco de compra)', 'faq' => 'Perguntas', 'final' => 'Convite final'];
 ?>
   <section>
     <h1 class="font-display text-3xl text-navy">Landing pages</h1>
