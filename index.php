@@ -5,8 +5,10 @@ require __DIR__ . '/meta.php';
 require __DIR__ . '/kiwify_api.php';
 exigir_login();
 
-$abas = ['paginas' => 'Landing pages', 'links' => 'Links', 'campanhas' => 'Campanhas', 'vendas' => 'Vendas', 'recuperacao' => 'Recuperação de carrinho', 'ajustes' => 'Ajustes'];
+$abas = ['paginas' => 'Landing pages', 'links' => 'Links', 'campanhas' => 'Campanhas', 'vendas' => 'Vendas', 'recuperacao' => 'Recuperação de carrinho', 'recusados' => 'Cartão recusado', 'ajustes' => 'Ajustes'];
 const MSG_RECUPERACAO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que você começou a compra do {produto} e o pagamento não foi concluído. Ficou alguma dúvida? Posso te ajudar a finalizar.';
+// Mensagem para quem teve o cartão recusado. {cupom_frase} e {link_frase} só aparecem se o cupom e o link estiverem preenchidos na aba.
+const MSG_RECUSADO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que o pagamento do {produto} no cartão não foi aprovado. Isso acontece às vezes, por limite, segurança do banco ou algum dado digitado. Se quiser, você pode tentar de novo pelo Pix ou com outro cartão.{cupom_frase}{link_frase}';
 // Fechamento colocado sempre no fim das mensagens de recuperação.
 const MSG_RECUPERACAO_FECHO = "Agradecemos pelo contato e pela confiança.\n\nEquipe Instituto Formare";
 $aba = $_GET['aba'] ?? 'paginas';
@@ -113,13 +115,40 @@ if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['
     header('Location: ?aba=recuperacao');
     exit;
 }
-if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'contatado') {
+if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'config') {
+    conferir_form();
+    $m = trim((string)($_POST['modelo'] ?? ''));
+    $c = mb_substr(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_POST['cupom'] ?? '')), 0, 40);
+    $l = trim((string)($_POST['link'] ?? ''));
+    if ($l !== '' && !preg_match('#^https://(pay\.kiwify\.com\.br|land\.institutoformare\.com\.br)/[A-Za-z0-9_\-./?=&%]{0,250}$#', $l)) {
+        $aviso = 'O link precisa começar com https://pay.kiwify.com.br/ (o link de pagamento da Kiwify). Nada foi salvo.';
+    } else {
+        salvar_ajuste('msg_recusado', $m !== '' ? mb_substr($m, 0, 1000) : null);
+        salvar_ajuste('cupom_recusado', $c !== '' ? $c : null);
+        salvar_ajuste('link_recusado', $l !== '' ? $l : null);
+        header('Location: ?aba=recusados&salvo=1');
+        exit;
+    }
+}
+if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'atualizar') {
+    conferir_form();
+    if (passou_limite('buscar_kiwify', 6, 3600)) {
+        $aviso = 'Você já buscou várias vezes na última hora. Espere um pouco e tente de novo.';
+    } elseif (!ajuste('kiwify_client_id') || !ajuste('kiwify_client_secret') || !ajuste('kiwify_account_id')) {
+        $aviso = 'Falta cadastrar a chave da API da Kiwify em Ajustes (item 1b).';
+    } else {
+        contar_limite('buscar_kiwify');
+        $r = importar_kiwify(date('Y-m-d', strtotime('-45 days')));
+        $aviso = isset($r['erro']) ? 'A Kiwify respondeu com erro: ' . $r['erro'] : 'Pronto. Busquei na Kiwify os últimos 45 dias (' . (int)($r['importadas'] ?? 0) . ' venda(s) conferidas).';
+    }
+}
+if (in_array($aba, ['recuperacao', 'recusados'], true) && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'contatado') {
     conferir_form();
     $tabela = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinhos' : 'vendas';
     if ($tabela === 'carrinhos') db()->prepare('UPDATE carrinhos SET contatado_em = ? WHERE id = ?')->execute([date('Y-m-d H:i:s'), (int)$_POST['id']]);
     else salvar_ajuste('contatado_' . (int)$_POST['id'], date('Y-m-d H:i:s'));
     if (isset($_POST['ajax'])) { header('Content-Type: application/json'); echo '{"ok":true}'; exit; }
-    header('Location: ?aba=recuperacao');
+    header('Location: ?aba=' . $aba);
     exit;
 }
 
@@ -145,7 +174,7 @@ cabecalho($abas[$aba]);
 
 <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
 
-<?php if (!in_array($aba, ['ajustes', 'links', 'recuperacao'], true)): ?>
+<?php if (!in_array($aba, ['ajustes', 'links', 'recuperacao', 'recusados'], true)): ?>
   <form class="card p-4 flex flex-wrap items-end gap-3" method="get">
     <input type="hidden" name="aba" value="<?= h($aba) ?>">
     <div class="flex flex-wrap gap-2">
@@ -453,6 +482,125 @@ cabecalho($abas[$aba]);
         marcar(b);
       });
     });
+  })();
+  </script>
+
+<?php elseif ($aba === 'recusados'):
+    $dias = in_array((int)($_GET['dias'] ?? 15), [3, 7, 15, 30, 45], true) ? (int)($_GET['dias'] ?? 15) : 15;
+    $mostrarContatados = isset($_GET['todos']);
+    $desdeR = date('Y-m-d H:i:s', strtotime("-$dias days"));
+    $lista = [];
+    foreach (q("SELECT id, criado_em, produto_id, produto, nome, email, whatsapp, valor_centavos, pagamento FROM vendas WHERE situacao='Recusado' AND criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x) {
+        $em = strtolower(trim((string)$x['email']));
+        // Quem comprou o mesmo produto depois da recusa (por Pix ou outro cartão) já foi recuperado e sai da lista.
+        if ($em !== '' && (int)q("SELECT COUNT(*) n FROM vendas WHERE situacao='Pago' AND lower(email)=? AND produto_id=? AND criado_em >= ?", [$em, (string)$x['produto_id'], $x['criado_em']])[0]['n'] > 0) continue;
+        $lista[] = $x + ['tipo' => 'venda', 'contatado_em' => ajuste('contatado_' . $x['id'])];
+    }
+    $pendentes = count(array_filter($lista, fn($x) => !$x['contatado_em']));
+    $valorPerdido = array_sum(array_map(fn($x) => $x['contatado_em'] ? 0 : (int)$x['valor_centavos'], $lista));
+    if (!$mostrarContatados) $lista = array_values(array_filter($lista, fn($x) => !$x['contatado_em']));
+    $modelo = (string)ajuste('msg_recusado', MSG_RECUSADO_PADRAO);
+    $cupomR = (string)ajuste('cupom_recusado', '');
+    $linkR = (string)ajuste('link_recusado', '');
+?>
+  <section>
+    <h1 class="font-display text-3xl text-navy">Cartão recusado</h1>
+    <p class="text-sm text-navy/60 mt-1">Quem tentou pagar com cartão e a compra foi recusada, e ainda não comprou o mesmo produto. Quem pagar depois (por Pix ou outro cartão) sai da lista sozinho.</p>
+  </section>
+
+  <?php if ($aviso): ?><div class="card p-4 bg-leaf-50 text-leaf font-semibold"><?= h($aviso) ?></div><?php endif; ?>
+  <?php if (isset($_GET['salvo'])): ?><div class="card p-4 bg-leaf-50 text-leaf font-semibold">Mensagem, cupom e link salvos.</div><?php endif; ?>
+
+  <div class="card p-4 flex flex-wrap items-center gap-2 text-sm">
+    <span class="font-semibold text-navy mr-1">Período:</span>
+    <?php foreach ([3 => '3 dias', 7 => '7 dias', 15 => '15 dias', 30 => '30 dias', 45 => '45 dias'] as $k => $n): ?>
+      <a href="?<?= h(http_build_query(['aba' => 'recusados', 'dias' => $k] + ($mostrarContatados ? ['todos' => 1] : []))) ?>" class="tab <?= $dias === $k ? 'tab-on' : 'tab-off ring-1 ring-navy/10' ?>"><?= $n ?></a>
+    <?php endforeach; ?>
+    <a class="ml-auto underline text-navy/70" href="?<?= h(http_build_query(['aba' => 'recusados', 'dias' => $dias] + ($mostrarContatados ? [] : ['todos' => 1]))) ?>"><?= $mostrarContatados ? 'Esconder os já contatados' : 'Mostrar também os já contatados' ?></a>
+  </div>
+
+  <details class="card p-4" <?= ($cupomR === '' && $linkR === '') ? 'open' : '' ?>>
+    <summary class="font-semibold text-navy cursor-pointer">Mensagem, cupom e link de pagamento (clique para editar)</summary>
+    <form method="post" class="mt-3 grid gap-3">
+      <input type="hidden" name="csrf" value="<?= h(token_form()) ?>"><input type="hidden" name="acao" value="config">
+      <label class="grid gap-1 text-sm font-semibold text-navy">Mensagem padrão
+        <textarea name="modelo" rows="4" class="border border-[#D5DCE6] rounded-xl p-3 text-sm font-normal"><?= h($modelo) ?></textarea></label>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <label class="grid gap-1 text-sm font-semibold text-navy">Cupom de desconto (opcional)
+          <input name="cupom" maxlength="40" value="<?= h($cupomR) ?>" placeholder="Ex.: VOLTA10"></label>
+        <label class="grid gap-1 text-sm font-semibold text-navy">Link de pagamento (opcional)
+          <input name="link" maxlength="300" value="<?= h($linkR) ?>" placeholder="https://pay.kiwify.com.br/..."></label>
+      </div>
+      <p class="text-xs text-navy/60">Use <strong>{nome}</strong> (primeiro nome) e <strong>{produto}</strong>. Se você preencher o cupom e o link, a mensagem ganha sozinha a frase do cupom e o link de pagamento (<strong>{cupom_frase}</strong> e <strong>{link_frase}</strong>). Cada mensagem pode ser ajustada antes de enviar. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho.</p>
+      <p class="text-xs text-navy/60"><strong>Atenção:</strong> o cupom só funciona se o checkout do produto aceitar cupons (na Kiwify, em Produtos, Checkout, ligar "cupom de desconto") e se o cupom estiver criado lá.</p>
+      <button class="btn !py-2 justify-self-start">Salvar</button>
+    </form>
+  </details>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <p class="text-sm font-semibold text-navy"><?= $pendentes ?> pessoa(s) para contatar nos últimos <?= $dias ?> dia(s)<?php if ($valorPerdido): ?> · <?= h(reais($valorPerdido)) ?> em compras recusadas<?php endif; ?>.</p>
+    <form method="post" class="ml-auto" onsubmit="this.querySelector('button').textContent='Buscando… aguarde';">
+      <input type="hidden" name="csrf" value="<?= h(token_form()) ?>"><input type="hidden" name="acao" value="atualizar">
+      <button class="btn2 !py-1.5 text-sm">Buscar recusadas na Kiwify agora</button>
+    </form>
+  </div>
+
+  <?php foreach ($lista as $x):
+      $wa = preg_replace('/\D/', '', (string)$x['whatsapp']); if ($wa !== '' && strlen($wa) <= 11) $wa = '55' . $wa;
+      $primeiro = trim(explode(' ', trim((string)$x['nome']))[0] ?? '');
+      $primeiro = $primeiro !== '' ? mb_convert_case(mb_strtolower($primeiro), MB_CASE_TITLE) : '';
+      $frCupom = $cupomR !== '' ? " Para te ajudar, liberei o cupom {$cupomR}, que vale também no Pix." : '';
+      $frLink = $linkR !== '' ? "\n\nPara finalizar: {$linkR}" : '';
+      $texto = str_replace(['{cupom_frase}', '{link_frase}', '{cupom}', '{link}', '{nome}', '{produto}'],
+          [$frCupom, $frLink, $cupomR, $linkR, $primeiro ?: 'tudo bem', $x['produto'] ?: 'nosso material'], $modelo);
+      $texto = str_replace('Olá, tudo bem!', 'Olá, tudo bem?', $texto);
+      if (stripos($texto, 'Equipe Instituto Formare') === false) $texto = rtrim($texto) . "\n\n" . MSG_RECUPERACAO_FECHO; ?>
+    <article class="card p-4 sm:p-5 grid lg:grid-cols-[1fr_1.4fr] gap-4 <?= $x['contatado_em'] ? 'opacity-60' : '' ?>">
+      <div>
+        <p class="font-bold text-navy text-lg"><?= h($x['nome'] ?: 'Sem nome') ?></p>
+        <p class="text-sm text-navy/70"><?= h($x['produto']) ?></p>
+        <p class="text-sm mt-2"><span class="rounded-full px-2 py-0.5 text-xs font-bold bg-coral/15 text-coral">Cartão recusado</span>
+          <?php if ($x['valor_centavos']): ?><span class="text-xs font-semibold text-navy ml-1"><?= h(reais((int)$x['valor_centavos'])) ?></span><?php endif; ?>
+          <span class="text-xs text-navy/60 ml-1"><?= date('d/m H:i', strtotime($x['criado_em'])) ?></span></p>
+        <p class="text-sm mt-2 text-navy/80"><?= h($x['whatsapp'] ?: 'sem WhatsApp') ?><br><?= h($x['email']) ?></p>
+        <?php if ($x['contatado_em']): ?><p class="text-xs font-bold text-leaf mt-2">✓ Contatado em <?= date('d/m H:i', strtotime($x['contatado_em'])) ?></p><?php endif; ?>
+      </div>
+      <div class="grid gap-2">
+        <textarea rows="7" class="js-msg border border-[#D5DCE6] rounded-xl p-3 text-sm"><?= h($texto) ?></textarea>
+        <div class="flex flex-wrap gap-2">
+          <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-tipo="venda" data-id="<?= (int)$x['id'] ?>">Enviar no WhatsApp</button><?php endif; ?>
+          <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-tipo="venda" data-id="<?= (int)$x['id'] ?>">Enviar por e-mail</button><?php endif; ?>
+          <button type="button" class="btn2 js-feito" data-tipo="venda" data-id="<?= (int)$x['id'] ?>">Já resolvi por outro canal</button>
+        </div>
+      </div>
+    </article>
+  <?php endforeach; ?>
+  <?php if (!$lista): ?><div class="card p-6 text-navy/70">Nenhuma compra recusada para recuperar neste período. 🎉
+    <p class="text-sm mt-2">Se você viu recusadas na Kiwify e não aparecem aqui: clique em <strong>Buscar recusadas na Kiwify agora</strong>. Para as próximas chegarem sozinhas, no webhook da Kiwify marque também o evento <strong>Compra recusada</strong>.</p></div><?php endif; ?>
+
+  <script>
+  (function () {
+    var csrf = <?= json_encode(token_form()) ?>;
+    function marcar(b) {
+      var d = new FormData(); d.append('csrf', csrf); d.append('acao', 'contatado'); d.append('tipo', b.dataset.tipo); d.append('id', b.dataset.id); d.append('ajax', '1');
+      fetch('?aba=recusados', { method: 'POST', body: d, credentials: 'same-origin' });
+      var art = b.closest('article'); art.style.opacity = '.6';
+    }
+    document.querySelectorAll('.js-wa').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var t = b.closest('article').querySelector('.js-msg').value;
+        window.open('https://wa.me/' + b.dataset.tel + '?text=' + encodeURIComponent(t), '_blank', 'noopener');
+        marcar(b); b.textContent = '✓ Aberto no WhatsApp';
+      });
+    });
+    document.querySelectorAll('.js-mail').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var t = b.closest('article').querySelector('.js-msg').value;
+        location.href = 'mailto:' + b.dataset.email + '?subject=' + encodeURIComponent('Sua compra no Instituto Formare') + '&body=' + encodeURIComponent(t);
+        marcar(b);
+      });
+    });
+    document.querySelectorAll('.js-feito').forEach(function (b) { b.addEventListener('click', function () { marcar(b); b.textContent = '✓ Marcado como resolvido'; }); });
   })();
   </script>
 
