@@ -150,6 +150,20 @@ if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ac
         $aviso = isset($r['erro']) ? 'A Kiwify respondeu com erro: ' . $r['erro'] : 'Pronto. Busquei na Kiwify os últimos 45 dias (' . (int)($r['importadas'] ?? 0) . ' venda(s) conferidas).';
     }
 }
+// Um cartão da recuperação pode juntar vários registros da mesma pessoa no mesmo produto.
+function refs_recuperacao(array $post): array
+{
+    $saida = [];
+    $bruto = (string)($post['refs'] ?? '');
+    if ($bruto === '') $bruto = (($post['tipo'] ?? '') === 'carrinho' ? 'carrinho' : 'venda') . ':' . (int)($post['id'] ?? 0);
+    foreach (array_slice(explode(',', $bruto), 0, 50) as $ref) {
+        $partes = explode(':', $ref);
+        $id = (int)($partes[1] ?? 0);
+        if ($id > 0) $saida[] = [($partes[0] ?? '') === 'carrinho' ? 'carrinho' : 'venda', $id];
+    }
+    return $saida;
+}
+
 if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cupom') {
     // Cupom, desconto e link de UMA pessoa. Cada cupom vale num produto só, por isso nada aqui é geral.
     conferir_form();
@@ -176,9 +190,8 @@ if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['
 if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['ocultar', 'restaurar'], true)) {
     // Esconde da lista um registro de teste. Nada é apagado do banco: a venda continua nos relatórios e dá para restaurar.
     conferir_form();
-    $tipo = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinho' : 'venda';
-    $chave = 'oculto_' . $tipo . '_' . (int)$_POST['id'];
-    salvar_ajuste($chave, $_POST['acao'] === 'ocultar' ? date('Y-m-d H:i:s') : null);
+    $agora = date('Y-m-d H:i:s');
+    foreach (refs_recuperacao($_POST) as [$tipo, $id]) salvar_ajuste('oculto_' . $tipo . '_' . $id, $_POST['acao'] === 'ocultar' ? $agora : null);
     header('Location: ?' . http_build_query(array_filter([
         'aba' => 'recuperacao',
         'dias' => (int)($_POST['dias'] ?? 7),
@@ -190,9 +203,11 @@ if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array(
 
 if (in_array($aba, ['recuperacao', 'recusados'], true) && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'contatado') {
     conferir_form();
-    $tabela = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinhos' : 'vendas';
-    if ($tabela === 'carrinhos') db()->prepare('UPDATE carrinhos SET contatado_em = ? WHERE id = ?')->execute([date('Y-m-d H:i:s'), (int)$_POST['id']]);
-    else salvar_ajuste('contatado_' . (int)$_POST['id'], date('Y-m-d H:i:s'));
+    $agora = date('Y-m-d H:i:s');
+    foreach (refs_recuperacao($_POST) as [$tipo, $id]) {
+        if ($tipo === 'carrinho') db()->prepare('UPDATE carrinhos SET contatado_em = ? WHERE id = ?')->execute([$agora, $id]);
+        else salvar_ajuste('contatado_' . $id, $agora);
+    }
     if (isset($_POST['ajax'])) { header('Content-Type: application/json'); echo '{"ok":true}'; exit; }
     header('Location: ?aba=' . $aba);
     exit;
@@ -462,7 +477,34 @@ cabecalho($abas[$aba]);
     foreach (q("SELECT * FROM carrinhos WHERE criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x)
         if (!$jaPagou($x['email'], '', $x['produto'])) $recup[] = $x + ['tipo' => 'carrinho', 'motivo' => 'Abandonou o checkout', 'pagamento' => null, 'produto_id' => '', 'valor_centavos' => null, 'cliente' => isset($pagos[strtolower((string)$x['email'])])];
     usort($recup, fn($a, $b) => strcmp($b['criado_em'], $a['criado_em']));
-    foreach ($recup as $i => $x) $recup[$i]['oculto_em'] = ajuste('oculto_' . $x['tipo'] . '_' . $x['id']);
+    // Mesma pessoa que tentou o mesmo produto mais de uma vez vira um cartão só: um contato, não três.
+    $grupos = [];
+    foreach ($recup as $x) {
+        $chave = strtolower(trim((string)$x['email'])) . '|' . $chaveProd($x['produto']);
+        if ($chave === '|') $chave = $x['tipo'] . '|' . $x['id'];
+        if (!isset($grupos[$chave])) $grupos[$chave] = $x + ['ids' => [], 'tentativas' => 0, 'desde' => $x['criado_em']];
+        $grupos[$chave]['ids'][] = $x['tipo'] . ':' . (int)$x['id'];
+        $grupos[$chave]['tentativas']++;
+        $grupos[$chave]['desde'] = min($grupos[$chave]['desde'], $x['criado_em']);
+        // Pagamento gerado é um passo à frente de carrinho abandonado: é esse motivo que vale.
+        if ($x['tipo'] === 'venda' && $grupos[$chave]['tipo'] === 'carrinho') {
+            $grupos[$chave] = $x + ['ids' => $grupos[$chave]['ids'], 'tentativas' => $grupos[$chave]['tentativas'], 'desde' => $grupos[$chave]['desde']];
+        }
+    }
+    $recup = array_values($grupos);
+    foreach ($recup as $i => $x) {
+        $ocultos = $contatados = [];
+        foreach ($x['ids'] as $ref) {
+            [$t, $n] = explode(':', $ref);
+            if ($v = ajuste('oculto_' . $t . '_' . (int)$n)) $ocultos[] = $v;
+            $c = $t === 'carrinho' ? (q('SELECT contatado_em c FROM carrinhos WHERE id = ?', [(int)$n])[0]['c'] ?? null) : ajuste('contatado_' . (int)$n);
+            if ($c) $contatados[] = $c;
+        }
+        // Basta um registro do grupo estar oculto ou contatado: o cartão inteiro conta como tal.
+        $recup[$i]['oculto_em'] = $ocultos ? max($ocultos) : null;
+        $recup[$i]['contatado_em'] = $contatados ? max($contatados) : null;
+        $recup[$i]['refs'] = implode(',', $x['ids']);
+    }
     $verOcultos = isset($_GET['ocultos']);
     $nOcultos = count(array_filter($recup, fn($x) => (bool)$x['oculto_em']));
     $recup = array_values(array_filter($recup, fn($x) => $verOcultos ? (bool)$x['oculto_em'] : !$x['oculto_em']));
@@ -533,6 +575,7 @@ cabecalho($abas[$aba]);
         <p class="text-sm mt-2"><span class="rounded-full px-2 py-0.5 text-xs font-bold bg-sun/30 text-navy"><?= h($x['motivo']) ?></span>
           <?php if ($x['valor_centavos']): ?><span class="rounded-full px-2 py-0.5 text-xs font-bold bg-navy/10 text-navy ml-1">R$ <?= number_format($x['valor_centavos'] / 100, 2, ',', '.') ?></span><?php endif; ?>
           <span class="text-xs text-navy/60 ml-1"><?= date('d/m H:i', strtotime($x['criado_em'])) ?></span></p>
+        <?php if ($x['tentativas'] > 1): ?><p class="text-xs font-semibold text-navy/70 mt-1">Tentou <?= (int)$x['tentativas'] ?> vezes, desde <?= date('d/m H:i', strtotime($x['desde'])) ?>. É a mesma pessoa, no mesmo produto: um contato resolve.</p><?php endif; ?>
         <?php if ($x['cliente']): ?><p class="text-xs font-bold text-leaf mt-1">★ Já é cliente: comprou outro item e deixou este para trás. Vale uma proposta com cupom.</p><?php endif; ?>
         <p class="text-sm mt-2 text-navy/80"><?= h($x['whatsapp'] ?: 'sem WhatsApp') ?><br><?= h($x['email']) ?></p>
         <?php if ($x['contatado_em']): ?><p class="text-xs font-bold text-leaf mt-2">✓ Contatado em <?= date('d/m H:i', strtotime($x['contatado_em'])) ?></p><?php endif; ?>
@@ -561,13 +604,12 @@ cabecalho($abas[$aba]);
           </form>
         </details>
         <div class="flex flex-wrap gap-2">
-          <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar no WhatsApp</button><?php endif; ?>
-          <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar por e-mail</button><?php endif; ?>
+          <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-refs="<?= h($x['refs']) ?>">Enviar no WhatsApp</button><?php endif; ?>
+          <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-refs="<?= h($x['refs']) ?>">Enviar por e-mail</button><?php endif; ?>
           <form method="post" class="<?= $verOcultos ? '' : 'js-ocultar ' ?>ml-auto">
             <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
             <input type="hidden" name="acao" value="<?= $verOcultos ? 'restaurar' : 'ocultar' ?>">
-            <input type="hidden" name="tipo" value="<?= h($x['tipo']) ?>">
-            <input type="hidden" name="id" value="<?= (int)$x['id'] ?>">
+            <input type="hidden" name="refs" value="<?= h($x['refs']) ?>">
             <input type="hidden" name="dias" value="<?= (int)$dias ?>">
             <input type="hidden" name="todos" value="<?= $mostrarContatados ? 1 : '' ?>">
             <input type="hidden" name="ocultos" value="<?= $verOcultos ? 1 : '' ?>">
@@ -583,7 +625,7 @@ cabecalho($abas[$aba]);
   (function () {
     var csrf = <?= json_encode(token_form()) ?>;
     function marcar(b) {
-      var d = new FormData(); d.append('csrf', csrf); d.append('acao', 'contatado'); d.append('tipo', b.dataset.tipo); d.append('id', b.dataset.id); d.append('ajax', '1');
+      var d = new FormData(); d.append('csrf', csrf); d.append('acao', 'contatado'); d.append('refs', b.dataset.refs); d.append('ajax', '1');
       fetch('?aba=recuperacao', { method: 'POST', body: d, credentials: 'same-origin' });
       var art = b.closest('article'); art.style.opacity = '.6';
     }
