@@ -114,21 +114,14 @@ if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['
     conferir_form();
     $m = trim((string)($_POST['modelo'] ?? ''));
     $mp = trim((string)($_POST['modelo_pagamento'] ?? ''));
-    $c = mb_substr(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_POST['cupom'] ?? '')), 0, 40);
-    $l = trim((string)($_POST['link'] ?? ''));
-    $d = str_replace(',', '.', trim((string)($_POST['desconto'] ?? '')));
-    $d = ($d !== '' && is_numeric($d) && (float)$d > 0 && (float)$d <= 100) ? rtrim(rtrim(number_format((float)$d, 2, '.', ''), '0'), '.') : '';
-    if ($l !== '' && !preg_match('#^https://(pay\.kiwify\.com\.br|land\.institutoformare\.com\.br)/[A-Za-z0-9_\-./?=&%]{0,250}$#', $l)) {
-        $aviso = 'O link precisa começar com https://pay.kiwify.com.br/ (o link de pagamento da Kiwify). Nada foi salvo.';
-    } else {
-        salvar_ajuste('msg_recuperacao', $m !== '' ? mb_substr($m, 0, 1000) : null);
-        salvar_ajuste('msg_pagamento', $mp !== '' ? mb_substr($mp, 0, 1000) : null);
-        salvar_ajuste('cupom_recuperacao', $c !== '' ? $c : null);
-        salvar_ajuste('desconto_recuperacao', $d !== '' ? $d : null);
-        salvar_ajuste('link_recuperacao', $l !== '' ? $l : null);
-        header('Location: ?aba=recuperacao&salvo=1');
-        exit;
-    }
+    salvar_ajuste('msg_recuperacao', $m !== '' ? mb_substr($m, 0, 1000) : null);
+    salvar_ajuste('msg_pagamento', $mp !== '' ? mb_substr($mp, 0, 1000) : null);
+    // Os cupons antigos eram gerais e apareciam para gente de outro produto: ficam desligados.
+    salvar_ajuste('cupom_recuperacao', null);
+    salvar_ajuste('desconto_recuperacao', null);
+    salvar_ajuste('link_recuperacao', null);
+    header('Location: ?aba=recuperacao&salvo=1');
+    exit;
 }
 if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'config') {
     conferir_form();
@@ -157,6 +150,29 @@ if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ac
         $aviso = isset($r['erro']) ? 'A Kiwify respondeu com erro: ' . $r['erro'] : 'Pronto. Busquei na Kiwify os últimos 45 dias (' . (int)($r['importadas'] ?? 0) . ' venda(s) conferidas).';
     }
 }
+if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cupom') {
+    // Cupom, desconto e link de UMA pessoa. Cada cupom vale num produto só, por isso nada aqui é geral.
+    conferir_form();
+    $tipo = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinho' : 'venda';
+    $id = (int)$_POST['id'];
+    $c = mb_substr(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_POST['cupom'] ?? '')), 0, 40);
+    $l = trim((string)($_POST['link'] ?? ''));
+    $d = str_replace(',', '.', trim((string)($_POST['desconto'] ?? '')));
+    $d = ($d !== '' && is_numeric($d) && (float)$d > 0 && (float)$d <= 100) ? rtrim(rtrim(number_format((float)$d, 2, '.', ''), '0'), '.') : '';
+    if ($l !== '' && !preg_match('#^https://(pay\.kiwify\.com\.br|land\.institutoformare\.com\.br)/[A-Za-z0-9_\-./?=&%]{0,250}$#', $l)) {
+        $aviso = 'O link precisa começar com https://pay.kiwify.com.br/ (o link de pagamento da Kiwify). Nada foi salvo.';
+    } else {
+        $vazio = ($c === '' && $d === '' && $l === '');
+        salvar_ajuste('oferta_' . $tipo . '_' . $id, $vazio ? null : json_encode(['cupom' => $c, 'desconto' => $d, 'link' => $l]));
+        header('Location: ?' . http_build_query(array_filter([
+            'aba' => 'recuperacao',
+            'dias' => (int)($_POST['dias'] ?? 7),
+            'todos' => ($_POST['todos'] ?? '') !== '' ? 1 : null,
+        ], fn($v) => $v !== null)));
+        exit;
+    }
+}
+
 if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['ocultar', 'restaurar'], true)) {
     // Esconde da lista um registro de teste. Nada é apagado do banco: a venda continua nos relatórios e dá para restaurar.
     conferir_form();
@@ -454,9 +470,8 @@ cabecalho($abas[$aba]);
     if (!$mostrarContatados) $recup = array_values(array_filter($recup, fn($x) => !$x['contatado_em']));
     $modelo = (string)ajuste('msg_recuperacao', MSG_RECUPERACAO_PADRAO);
     $modeloPg = (string)ajuste('msg_pagamento', MSG_PAGAMENTO_PADRAO);
-    $cupomR = (string)ajuste('cupom_recuperacao', '');
-    $descontoR = (string)ajuste('desconto_recuperacao', '');
-    $linkR = (string)ajuste('link_recuperacao', '');
+    // Cupom, desconto e link são de cada pessoa: cada cupom vale num produto só. Os antigos, gerais, saem daqui.
+    foreach (['cupom_recuperacao', 'desconto_recuperacao', 'link_recuperacao'] as $velho) if (ajuste($velho) !== null) salvar_ajuste($velho, null);
 ?>
   <section>
     <h1 class="font-display text-3xl text-navy">Recuperação de carrinho</h1>
@@ -485,16 +500,7 @@ cabecalho($abas[$aba]);
         <textarea name="modelo" rows="4" class="border border-[#D5DCE6] rounded-xl p-3 text-sm font-normal"><?= h($modelo) ?></textarea></label>
       <label class="grid gap-1 text-sm font-semibold text-navy">Para quem <u>gerou Pix ou boleto e não pagou</u>
         <textarea name="modelo_pagamento" rows="4" class="border border-[#D5DCE6] rounded-xl p-3 text-sm font-normal"><?= h($modeloPg) ?></textarea></label>
-      <div class="grid sm:grid-cols-3 gap-3">
-        <label class="grid gap-1 text-sm font-semibold text-navy">Cupom de desconto (opcional)
-          <input name="cupom" maxlength="40" value="<?= h($cupomR) ?>" placeholder="Ex.: VOLTA20"></label>
-        <label class="grid gap-1 text-sm font-semibold text-navy">Desconto do cupom (%)
-          <input name="desconto" maxlength="6" inputmode="decimal" value="<?= h($descontoR) ?>" placeholder="Ex.: 20"></label>
-        <label class="grid gap-1 text-sm font-semibold text-navy">Link de pagamento (opcional)
-          <input name="link" maxlength="300" value="<?= h($linkR) ?>" placeholder="https://pay.kiwify.com.br/..."></label>
-      </div>
-      <p class="text-xs text-navy/60">Use <strong>{nome}</strong> (primeiro nome) e <strong>{produto}</strong>. Preenchendo o cupom, o desconto e o link, as mensagens ganham sozinhas a frase do cupom com o percentual e o link (<strong>{cupom_frase}</strong> e <strong>{link_frase}</strong>); <strong>{cupom}</strong>, <strong>{desconto}</strong> e <strong>{link}</strong> colocam cada um sozinho, onde você quiser. Cada mensagem pode ser ajustada antes de enviar. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho.</p>
-      <p class="text-xs text-navy/60"><strong>Atenção:</strong> o cupom só funciona se o checkout do produto aceitar cupons (na Kiwify, em Produtos, Checkout, ligar "cupom de desconto") e se o cupom estiver criado lá.</p>
+      <p class="text-xs text-navy/60">Use <strong>{nome}</strong> (primeiro nome) e <strong>{produto}</strong>. O cupom, o desconto e o link são preenchidos em cada pessoa, no botão <strong>Cupom e desconto</strong> do cartão dela, e entram na mensagem nas marcas <strong>{cupom_frase}</strong> e <strong>{link_frase}</strong> (ou em <strong>{cupom}</strong>, <strong>{desconto}</strong> e <strong>{link}</strong>, se você preferir montar a frase). Cada mensagem pode ser ajustada antes de enviar. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho.</p>
       <button class="btn !py-2 justify-self-start">Salvar</button>
     </form>
   </details>
@@ -505,6 +511,10 @@ cabecalho($abas[$aba]);
       $wa = preg_replace('/\D/', '', (string)$x['whatsapp']); if ($wa !== '' && strlen($wa) <= 11) $wa = '55' . $wa;
       $primeiro = trim(explode(' ', trim((string)$x['nome']))[0] ?? '');
       $primeiro = $primeiro !== '' ? mb_convert_case(mb_strtolower($primeiro), MB_CASE_TITLE) : '';
+      $oferta = json_decode((string)ajuste('oferta_' . $x['tipo'] . '_' . $x['id'], '{}'), true) ?: [];
+      $cupomR = (string)($oferta['cupom'] ?? '');
+      $descontoR = (string)($oferta['desconto'] ?? '');
+      $linkR = (string)($oferta['link'] ?? '');
       $frPct = $descontoR !== '' ? ', que dá ' . str_replace('.', ',', $descontoR) . '% de desconto' : '';
       $frCupom = $cupomR !== '' ? " Para facilitar, separei o cupom {$cupomR}{$frPct}. É só digitar no campo de cupom do checkout; vale também no Pix." : '';
       $frLink = $linkR !== '' ? "\n\nPara finalizar: {$linkR}" : '';
@@ -529,6 +539,27 @@ cabecalho($abas[$aba]);
       </div>
       <div class="grid gap-2">
         <textarea rows="6" class="js-msg border border-[#D5DCE6] rounded-xl p-3 text-sm"><?= h($texto) ?></textarea>
+        <details class="rounded-xl bg-navy/5 p-3">
+          <summary class="text-sm font-semibold text-navy cursor-pointer">Cupom e desconto desta pessoa<?php if ($cupomR !== ''): ?> · <span class="text-leaf"><?= h($cupomR) ?><?= $descontoR !== '' ? ' · ' . h(str_replace('.', ',', $descontoR)) . '%' : '' ?></span><?php endif; ?></summary>
+          <form method="post" class="mt-2 grid gap-2">
+            <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
+            <input type="hidden" name="acao" value="cupom">
+            <input type="hidden" name="tipo" value="<?= h($x['tipo']) ?>">
+            <input type="hidden" name="id" value="<?= (int)$x['id'] ?>">
+            <input type="hidden" name="dias" value="<?= (int)$dias ?>">
+            <input type="hidden" name="todos" value="<?= $mostrarContatados ? 1 : '' ?>">
+            <div class="grid sm:grid-cols-3 gap-2">
+              <label class="grid gap-1 text-xs font-semibold text-navy">Cupom
+                <input name="cupom" maxlength="40" value="<?= h($cupomR) ?>" placeholder="Ex.: VOLTA20"></label>
+              <label class="grid gap-1 text-xs font-semibold text-navy">Desconto (%)
+                <input name="desconto" maxlength="6" inputmode="decimal" value="<?= h($descontoR) ?>" placeholder="Ex.: 20"></label>
+              <label class="grid gap-1 text-xs font-semibold text-navy">Link do checkout
+                <input name="link" maxlength="300" value="<?= h($linkR) ?>" placeholder="https://pay.kiwify.com.br/..."></label>
+            </div>
+            <p class="text-xs text-navy/60">Vale só para esta pessoa. O cupom precisa existir na Kiwify, no produto deste checkout, e o checkout precisa aceitar cupons. Deixe os três em branco e salve para tirar a oferta.</p>
+            <button class="btn2 !py-1.5 text-sm justify-self-start">Salvar e montar a mensagem</button>
+          </form>
+        </details>
         <div class="flex flex-wrap gap-2">
           <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar no WhatsApp</button><?php endif; ?>
           <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar por e-mail</button><?php endif; ?>
