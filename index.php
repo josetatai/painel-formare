@@ -9,6 +9,8 @@ $abas = ['paginas' => 'Landing pages', 'links' => 'Links', 'campanhas' => 'Campa
 const MSG_RECUPERACAO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que você começou a compra do {produto} e o pagamento não foi concluído. Ficou alguma dúvida? Posso te ajudar a finalizar.';
 // Mensagem para quem teve o cartão recusado. {cupom_frase} e {link_frase} só aparecem se o cupom e o link estiverem preenchidos na aba.
 const MSG_RECUSADO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que o pagamento do {produto} no cartão não foi aprovado. Isso acontece às vezes, por limite, segurança do banco ou algum dado digitado. Se quiser, você pode tentar de novo pelo Pix ou com outro cartão.{cupom_frase}{link_frase}';
+// Mensagem para quem gerou Pix ou boleto e não pagou (diferente de quem só abandonou o checkout).
+const MSG_PAGAMENTO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que você chegou a gerar o pagamento do {produto}, mas ele não foi concluído. O código do Pix vence rápido, isso acontece bastante. Se o material ainda fizer sentido para você, me avisa que eu te ajudo a fechar agora.{cupom_frase}{link_frase}';
 // Fechamento colocado sempre no fim das mensagens de recuperação.
 const MSG_RECUPERACAO_FECHO = "Agradecemos pelo contato e pela confiança.\n\nEquipe Instituto Formare";
 $aba = $_GET['aba'] ?? 'paginas';
@@ -111,9 +113,19 @@ if ($aba === 'links' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'modelo') {
     conferir_form();
     $m = trim((string)($_POST['modelo'] ?? ''));
-    salvar_ajuste('msg_recuperacao', $m !== '' ? mb_substr($m, 0, 1000) : null);
-    header('Location: ?aba=recuperacao');
-    exit;
+    $mp = trim((string)($_POST['modelo_pagamento'] ?? ''));
+    $c = mb_substr(preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($_POST['cupom'] ?? '')), 0, 40);
+    $l = trim((string)($_POST['link'] ?? ''));
+    if ($l !== '' && !preg_match('#^https://(pay\.kiwify\.com\.br|land\.institutoformare\.com\.br)/[A-Za-z0-9_\-./?=&%]{0,250}$#', $l)) {
+        $aviso = 'O link precisa começar com https://pay.kiwify.com.br/ (o link de pagamento da Kiwify). Nada foi salvo.';
+    } else {
+        salvar_ajuste('msg_recuperacao', $m !== '' ? mb_substr($m, 0, 1000) : null);
+        salvar_ajuste('msg_pagamento', $mp !== '' ? mb_substr($mp, 0, 1000) : null);
+        salvar_ajuste('cupom_recuperacao', $c !== '' ? $c : null);
+        salvar_ajuste('link_recuperacao', $l !== '' ? $l : null);
+        header('Location: ?aba=recuperacao&salvo=1');
+        exit;
+    }
 }
 if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'config') {
     conferir_form();
@@ -438,6 +450,9 @@ cabecalho($abas[$aba]);
     $pendentes = count(array_filter($recup, fn($x) => !$x['contatado_em']));
     if (!$mostrarContatados) $recup = array_values(array_filter($recup, fn($x) => !$x['contatado_em']));
     $modelo = (string)ajuste('msg_recuperacao', MSG_RECUPERACAO_PADRAO);
+    $modeloPg = (string)ajuste('msg_pagamento', MSG_PAGAMENTO_PADRAO);
+    $cupomR = (string)ajuste('cupom_recuperacao', '');
+    $linkR = (string)ajuste('link_recuperacao', '');
 ?>
   <section>
     <h1 class="font-display text-3xl text-navy">Recuperação de carrinho</h1>
@@ -455,13 +470,26 @@ cabecalho($abas[$aba]);
     <?php endif; ?>
   </div>
 
+  <?php if ($aviso): ?><div class="card p-4 bg-coral/10 text-coral font-semibold"><?= h($aviso) ?></div><?php endif; ?>
+  <?php if (isset($_GET['salvo'])): ?><div class="card p-4 bg-leaf-50 text-leaf font-semibold">Mensagens, cupom e link salvos.</div><?php endif; ?>
+
   <details class="card p-4">
-    <summary class="font-semibold text-navy cursor-pointer">Mensagem padrão (clique para editar)</summary>
-    <form method="post" class="mt-3 grid gap-2">
+    <summary class="font-semibold text-navy cursor-pointer">Mensagens, cupom e link (clique para editar)</summary>
+    <form method="post" class="mt-3 grid gap-3">
       <input type="hidden" name="csrf" value="<?= h(token_form()) ?>"><input type="hidden" name="acao" value="modelo">
-      <textarea name="modelo" rows="3" class="border border-[#D5DCE6] rounded-xl p-3 text-sm"><?= h($modelo) ?></textarea>
-      <p class="text-xs text-navy/60">Use <strong>{nome}</strong> para o primeiro nome e <strong>{produto}</strong> para o produto. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho no fim. Cada mensagem pode ser ajustada antes de enviar.</p>
-      <button class="btn !py-2 justify-self-start">Salvar mensagem padrão</button>
+      <label class="grid gap-1 text-sm font-semibold text-navy">Para quem <u>abandonou o checkout</u> (nem chegou a gerar pagamento)
+        <textarea name="modelo" rows="4" class="border border-[#D5DCE6] rounded-xl p-3 text-sm font-normal"><?= h($modelo) ?></textarea></label>
+      <label class="grid gap-1 text-sm font-semibold text-navy">Para quem <u>gerou Pix ou boleto e não pagou</u>
+        <textarea name="modelo_pagamento" rows="4" class="border border-[#D5DCE6] rounded-xl p-3 text-sm font-normal"><?= h($modeloPg) ?></textarea></label>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <label class="grid gap-1 text-sm font-semibold text-navy">Cupom de desconto (opcional)
+          <input name="cupom" maxlength="40" value="<?= h($cupomR) ?>" placeholder="Ex.: VOLTA15"></label>
+        <label class="grid gap-1 text-sm font-semibold text-navy">Link de pagamento (opcional)
+          <input name="link" maxlength="300" value="<?= h($linkR) ?>" placeholder="https://pay.kiwify.com.br/..."></label>
+      </div>
+      <p class="text-xs text-navy/60">Use <strong>{nome}</strong> (primeiro nome) e <strong>{produto}</strong>. Preenchendo o cupom e o link, as mensagens ganham sozinhas a frase do cupom e o link (<strong>{cupom_frase}</strong> e <strong>{link_frase}</strong>). Cada mensagem pode ser ajustada antes de enviar. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho.</p>
+      <p class="text-xs text-navy/60"><strong>Atenção:</strong> o cupom só funciona se o checkout do produto aceitar cupons (na Kiwify, em Produtos, Checkout, ligar "cupom de desconto") e se o cupom estiver criado lá.</p>
+      <button class="btn !py-2 justify-self-start">Salvar</button>
     </form>
   </details>
 
@@ -471,7 +499,11 @@ cabecalho($abas[$aba]);
       $wa = preg_replace('/\D/', '', (string)$x['whatsapp']); if ($wa !== '' && strlen($wa) <= 11) $wa = '55' . $wa;
       $primeiro = trim(explode(' ', trim((string)$x['nome']))[0] ?? '');
       $primeiro = $primeiro !== '' ? mb_convert_case(mb_strtolower($primeiro), MB_CASE_TITLE) : '';
-      $texto = str_replace(['{nome}', '{produto}'], [$primeiro ?: 'tudo bem', $x['produto'] ?: 'nosso material'], $modelo);
+      $frCupom = $cupomR !== '' ? " Para facilitar, separei o cupom {$cupomR} para você, que vale também no Pix." : '';
+      $frLink = $linkR !== '' ? "\n\nPara finalizar: {$linkR}" : '';
+      $texto = str_replace(['{cupom_frase}', '{link_frase}', '{cupom}', '{link}', '{nome}', '{produto}'],
+          [$frCupom, $frLink, $cupomR, $linkR, $primeiro ?: 'tudo bem', $x['produto'] ?: 'nosso material'],
+          $x['tipo'] === 'carrinho' ? $modelo : $modeloPg);
       $texto = str_replace('Olá, tudo bem!', 'Olá, tudo bem?', $texto);
       if (stripos($texto, 'Equipe Instituto Formare') === false) $texto = rtrim($texto) . "\n\n" . MSG_RECUPERACAO_FECHO; ?>
     <article class="card p-4 sm:p-5 grid lg:grid-cols-[1fr_1.4fr] gap-4 <?= $x['contatado_em'] ? 'opacity-60' : '' ?>">
