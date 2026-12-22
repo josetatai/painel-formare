@@ -411,13 +411,25 @@ cabecalho($abas[$aba]);
 <?php elseif ($aba === 'recuperacao'):
     $dias = in_array((int)($_GET['dias'] ?? 7), [1, 3, 7, 15, 30], true) ? (int)($_GET['dias'] ?? 7) : 7;
     $mostrarContatados = isset($_GET['todos']);
-    $pagos = array_column(q("SELECT DISTINCT lower(email) e FROM vendas WHERE situacao='Pago' AND email IS NOT NULL"), 'e');
+    // Sai da lista quem já pagou AQUELE produto. Quem comprou o livro e largou o order bump continua aqui,
+    // porque ainda dá para recuperar o bump (com cupom, por exemplo); ganha o selo "já é cliente".
+    $chaveProd = fn($nome) => preg_replace('/\s+/u', ' ', trim(mb_strtolower((string)$nome)));
+    $pagos = $pagosItem = [];
+    foreach (q("SELECT lower(email) e, produto_id, produto FROM vendas WHERE situacao='Pago' AND email IS NOT NULL") as $v) {
+        $pagos[$v['e']] = true;
+        if ((string)$v['produto_id'] !== '') $pagosItem[$v['e'] . '|id|' . $v['produto_id']] = true;
+        $pagosItem[$v['e'] . '|nome|' . $chaveProd($v['produto'])] = true;
+    }
+    $jaPagou = function ($email, $produtoId, $produto) use ($pagosItem, $chaveProd) {
+        $e = strtolower((string)$email);
+        return isset($pagosItem[$e . '|id|' . (string)$produtoId]) || isset($pagosItem[$e . '|nome|' . $chaveProd($produto)]);
+    };
     $desdeR = date('Y-m-d H:i:s', strtotime("-$dias days"));
     $recup = [];
-    foreach (q("SELECT id, criado_em, produto, nome, email, whatsapp, pagamento FROM vendas WHERE situacao='Aguardando pagamento' AND criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x)
-        if (!in_array(strtolower((string)$x['email']), $pagos, true)) $recup[] = $x + ['tipo' => 'venda', 'motivo' => ($x['pagamento'] ?: 'Pagamento') . ' gerado, não pago', 'contatado_em' => ajuste('contatado_' . $x['id'])];
+    foreach (q("SELECT id, criado_em, produto, produto_id, valor_centavos, nome, email, whatsapp, pagamento FROM vendas WHERE situacao='Aguardando pagamento' AND criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x)
+        if (!$jaPagou($x['email'], $x['produto_id'], $x['produto'])) $recup[] = $x + ['tipo' => 'venda', 'motivo' => ($x['pagamento'] ?: 'Pagamento') . ' gerado, não pago', 'contatado_em' => ajuste('contatado_' . $x['id']), 'cliente' => isset($pagos[strtolower((string)$x['email'])])];
     foreach (q("SELECT * FROM carrinhos WHERE criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x)
-        if (!in_array(strtolower((string)$x['email']), $pagos, true)) $recup[] = $x + ['tipo' => 'carrinho', 'motivo' => 'Abandonou o checkout', 'pagamento' => null];
+        if (!$jaPagou($x['email'], '', $x['produto'])) $recup[] = $x + ['tipo' => 'carrinho', 'motivo' => 'Abandonou o checkout', 'pagamento' => null, 'produto_id' => '', 'valor_centavos' => null, 'cliente' => isset($pagos[strtolower((string)$x['email'])])];
     usort($recup, fn($a, $b) => strcmp($b['criado_em'], $a['criado_em']));
     foreach ($recup as $i => $x) $recup[$i]['oculto_em'] = ajuste('oculto_' . $x['tipo'] . '_' . $x['id']);
     $verOcultos = isset($_GET['ocultos']);
@@ -467,7 +479,9 @@ cabecalho($abas[$aba]);
         <p class="font-bold text-navy text-lg"><?= h($x['nome'] ?: 'Sem nome') ?></p>
         <p class="text-sm text-navy/70"><?= h($x['produto']) ?></p>
         <p class="text-sm mt-2"><span class="rounded-full px-2 py-0.5 text-xs font-bold bg-sun/30 text-navy"><?= h($x['motivo']) ?></span>
+          <?php if ($x['valor_centavos']): ?><span class="rounded-full px-2 py-0.5 text-xs font-bold bg-navy/10 text-navy ml-1">R$ <?= number_format($x['valor_centavos'] / 100, 2, ',', '.') ?></span><?php endif; ?>
           <span class="text-xs text-navy/60 ml-1"><?= date('d/m H:i', strtotime($x['criado_em'])) ?></span></p>
+        <?php if ($x['cliente']): ?><p class="text-xs font-bold text-leaf mt-1">★ Já é cliente: comprou outro item e deixou este para trás. Vale uma proposta com cupom.</p><?php endif; ?>
         <p class="text-sm mt-2 text-navy/80"><?= h($x['whatsapp'] ?: 'sem WhatsApp') ?><br><?= h($x['email']) ?></p>
         <?php if ($x['contatado_em']): ?><p class="text-xs font-bold text-leaf mt-2">✓ Contatado em <?= date('d/m H:i', strtotime($x['contatado_em'])) ?></p><?php endif; ?>
       </div>
