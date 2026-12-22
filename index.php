@@ -6,7 +6,7 @@ require __DIR__ . '/kiwify_api.php';
 exigir_login();
 
 $abas = ['paginas' => 'Landing pages', 'links' => 'Links', 'campanhas' => 'Campanhas', 'vendas' => 'Vendas', 'recuperacao' => 'Recuperação de carrinho', 'recusados' => 'Cartão recusado', 'ajustes' => 'Ajustes'];
-const MSG_RECUPERACAO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que você começou a compra do {produto} e não chegou a concluir. Ficou alguma dúvida? Posso te ajudar a finalizar.{cupom_frase}{link_frase}';
+const MSG_RECUPERACAO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que você começou a compra do {produto} e não chegou a concluir. Ficou alguma dúvida sobre o material, ou foi só o momento mesmo? Me responde aqui que eu te ajudo.{cupom_frase}{link_frase}';
 // Mensagem para quem teve o cartão recusado. {cupom_frase} e {link_frase} só aparecem se o cupom e o link estiverem preenchidos na aba.
 const MSG_RECUSADO_PADRAO = 'Olá, {nome}! Aqui é do Instituto Formare. Vi que o pagamento do {produto} no cartão não foi aprovado. Isso acontece às vezes, por limite, segurança do banco ou algum dado digitado. Se quiser, você pode tentar de novo pelo Pix ou com outro cartão.{cupom_frase}{link_frase}';
 // Mensagem para quem gerou Pix ou boleto e não pagou (diferente de quem só abandonou o checkout).
@@ -107,6 +107,14 @@ if ($aba === 'links' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (isset($_POST['ajax'])) { header('Content-Type: application/json'); echo '{"ok":true}'; exit; }
     header('Location: ?aba=links');
+    exit;
+}
+
+if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'padrao') {
+    // Volta um dos dois textos ao padrão de fábrica: tirar o ajuste faz o padrão valer de novo.
+    conferir_form();
+    salvar_ajuste(($_POST['qual'] ?? '') === 'pagamento' ? 'msg_pagamento' : 'msg_recuperacao', null);
+    header('Location: ?aba=recuperacao&salvo=1');
     exit;
 }
 
@@ -545,6 +553,18 @@ cabecalho($abas[$aba]);
       <p class="text-xs text-navy/60">Use <strong>{nome}</strong> (primeiro nome) e <strong>{produto}</strong>. O cupom, o desconto e o link são preenchidos em cada pessoa, no botão <strong>Cupom e desconto</strong> do cartão dela, e entram na mensagem nas marcas <strong>{cupom_frase}</strong> e <strong>{link_frase}</strong> (ou em <strong>{cupom}</strong>, <strong>{desconto}</strong> e <strong>{link}</strong>, se você preferir montar a frase). Cada mensagem pode ser ajustada antes de enviar. O fechamento "Agradecemos pelo contato e pela confiança. Equipe Instituto Formare" entra sozinho.</p>
       <button class="btn !py-2 justify-self-start">Salvar</button>
     </form>
+    <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-[#D5DCE6]">
+      <?php foreach ([['recuperacao', 'quem abandonou o checkout', $modelo !== MSG_RECUPERACAO_PADRAO], ['pagamento', 'quem gerou e não pagou', $modeloPg !== MSG_PAGAMENTO_PADRAO]] as [$qual, $rotulo, $mudado]): ?>
+        <?php if ($mudado): ?>
+          <form method="post">
+            <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
+            <input type="hidden" name="acao" value="padrao">
+            <input type="hidden" name="qual" value="<?= h($qual) ?>">
+            <button class="btn2 !py-1.5 text-sm">Voltar ao texto padrão: <?= h($rotulo) ?></button>
+          </form>
+        <?php endif; ?>
+      <?php endforeach; ?>
+    </div>
   </details>
 
   <p class="text-sm font-semibold text-navy"><?php if ($verOcultos): ?>Registros ocultados nos últimos <?= $dias ?> dia(s). Eles não aparecem na lista de contato.<?php else: ?><?= $pendentes ?> pessoa(s) para contatar nos últimos <?= $dias ?> dia(s).<?php endif; ?></p>
@@ -605,7 +625,8 @@ cabecalho($abas[$aba]);
         </details>
         <div class="flex flex-wrap gap-2">
           <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-refs="<?= h($x['refs']) ?>">Enviar no WhatsApp</button><?php endif; ?>
-          <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-refs="<?= h($x['refs']) ?>">Enviar por e-mail</button><?php endif; ?>
+          <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-refs="<?= h($x['refs']) ?>" data-assunto="<?= h($cupomR !== '' ? 'Um desconto para finalizar sua compra no Instituto Formare' : 'Sua compra no Instituto Formare') ?>">Enviar por e-mail</button><?php endif; ?>
+          <button type="button" class="btn2 js-copiar">Copiar texto</button>
           <form method="post" class="<?= $verOcultos ? '' : 'js-ocultar ' ?>ml-auto">
             <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
             <input type="hidden" name="acao" value="<?= $verOcultos ? 'restaurar' : 'ocultar' ?>">
@@ -644,8 +665,17 @@ cabecalho($abas[$aba]);
     document.querySelectorAll('.js-mail').forEach(function (b) {
       b.addEventListener('click', function () {
         var t = b.closest('article').querySelector('.js-msg').value;
-        location.href = 'mailto:' + b.dataset.email + '?subject=' + encodeURIComponent('Sua compra no Instituto Formare') + '&body=' + encodeURIComponent(t);
+        location.href = 'mailto:' + b.dataset.email + '?subject=' + encodeURIComponent(b.dataset.assunto || 'Sua compra no Instituto Formare') + '&body=' + encodeURIComponent(t);
         marcar(b);
+      });
+    });
+    document.querySelectorAll('.js-copiar').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var c = b.closest('article').querySelector('.js-msg');
+        c.select(); c.setSelectionRange(0, 99999);
+        navigator.clipboard ? navigator.clipboard.writeText(c.value) : document.execCommand('copy');
+        b.textContent = '✓ Copiado';
+        setTimeout(function () { b.textContent = 'Copiar texto'; }, 2000);
       });
     });
   })();
