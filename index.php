@@ -142,6 +142,21 @@ if ($aba === 'recusados' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ac
         $aviso = isset($r['erro']) ? 'A Kiwify respondeu com erro: ' . $r['erro'] : 'Pronto. Busquei na Kiwify os últimos 45 dias (' . (int)($r['importadas'] ?? 0) . ' venda(s) conferidas).';
     }
 }
+if ($aba === 'recuperacao' && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['ocultar', 'restaurar'], true)) {
+    // Esconde da lista um registro de teste. Nada é apagado do banco: a venda continua nos relatórios e dá para restaurar.
+    conferir_form();
+    $tipo = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinho' : 'venda';
+    $chave = 'oculto_' . $tipo . '_' . (int)$_POST['id'];
+    salvar_ajuste($chave, $_POST['acao'] === 'ocultar' ? date('Y-m-d H:i:s') : null);
+    header('Location: ?' . http_build_query(array_filter([
+        'aba' => 'recuperacao',
+        'dias' => (int)($_POST['dias'] ?? 7),
+        'todos' => ($_POST['todos'] ?? '') !== '' ? 1 : null,
+        'ocultos' => ($_POST['ocultos'] ?? '') !== '' ? 1 : null,
+    ], fn($v) => $v !== null)));
+    exit;
+}
+
 if (in_array($aba, ['recuperacao', 'recusados'], true) && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'contatado') {
     conferir_form();
     $tabela = ($_POST['tipo'] ?? '') === 'carrinho' ? 'carrinhos' : 'vendas';
@@ -404,6 +419,10 @@ cabecalho($abas[$aba]);
     foreach (q("SELECT * FROM carrinhos WHERE criado_em >= ? ORDER BY criado_em DESC", [$desdeR]) as $x)
         if (!in_array(strtolower((string)$x['email']), $pagos, true)) $recup[] = $x + ['tipo' => 'carrinho', 'motivo' => 'Abandonou o checkout', 'pagamento' => null];
     usort($recup, fn($a, $b) => strcmp($b['criado_em'], $a['criado_em']));
+    foreach ($recup as $i => $x) $recup[$i]['oculto_em'] = ajuste('oculto_' . $x['tipo'] . '_' . $x['id']);
+    $verOcultos = isset($_GET['ocultos']);
+    $nOcultos = count(array_filter($recup, fn($x) => (bool)$x['oculto_em']));
+    $recup = array_values(array_filter($recup, fn($x) => $verOcultos ? (bool)$x['oculto_em'] : !$x['oculto_em']));
     $pendentes = count(array_filter($recup, fn($x) => !$x['contatado_em']));
     if (!$mostrarContatados) $recup = array_values(array_filter($recup, fn($x) => !$x['contatado_em']));
     $modelo = (string)ajuste('msg_recuperacao', MSG_RECUPERACAO_PADRAO);
@@ -418,7 +437,10 @@ cabecalho($abas[$aba]);
     <?php foreach ([1 => 'Hoje e ontem', 3 => '3 dias', 7 => '7 dias', 15 => '15 dias', 30 => '30 dias'] as $k => $n): ?>
       <a href="?<?= h(http_build_query(['aba' => 'recuperacao', 'dias' => $k] + ($mostrarContatados ? ['todos' => 1] : []))) ?>" class="tab <?= $dias === $k ? 'tab-on' : 'tab-off ring-1 ring-navy/10' ?>"><?= $n ?></a>
     <?php endforeach; ?>
-    <a class="ml-auto underline text-navy/70" href="?<?= h(http_build_query(['aba' => 'recuperacao', 'dias' => $dias] + ($mostrarContatados ? [] : ['todos' => 1]))) ?>"><?= $mostrarContatados ? 'Esconder os já contatados' : 'Mostrar também os já contatados' ?></a>
+    <a class="ml-auto underline text-navy/70" href="?<?= h(http_build_query(['aba' => 'recuperacao', 'dias' => $dias] + ($mostrarContatados ? [] : ['todos' => 1]) + ($verOcultos ? ['ocultos' => 1] : []))) ?>"><?= $mostrarContatados ? 'Esconder os já contatados' : 'Mostrar também os já contatados' ?></a>
+    <?php if ($nOcultos || $verOcultos): ?>
+      <a class="underline text-navy/70" href="?<?= h(http_build_query(['aba' => 'recuperacao', 'dias' => $dias] + ($mostrarContatados ? ['todos' => 1] : []) + ($verOcultos ? [] : ['ocultos' => 1]))) ?>"><?= $verOcultos ? 'Voltar para a lista' : 'Ver os ocultados (' . $nOcultos . ')' ?></a>
+    <?php endif; ?>
   </div>
 
   <details class="card p-4">
@@ -431,7 +453,7 @@ cabecalho($abas[$aba]);
     </form>
   </details>
 
-  <p class="text-sm font-semibold text-navy"><?= $pendentes ?> pessoa(s) para contatar nos últimos <?= $dias ?> dia(s).</p>
+  <p class="text-sm font-semibold text-navy"><?php if ($verOcultos): ?>Registros ocultados nos últimos <?= $dias ?> dia(s). Eles não aparecem na lista de contato.<?php else: ?><?= $pendentes ?> pessoa(s) para contatar nos últimos <?= $dias ?> dia(s).<?php endif; ?></p>
 
   <?php foreach ($recup as $x):
       $wa = preg_replace('/\D/', '', (string)$x['whatsapp']); if ($wa !== '' && strlen($wa) <= 11) $wa = '55' . $wa;
@@ -454,6 +476,16 @@ cabecalho($abas[$aba]);
         <div class="flex flex-wrap gap-2">
           <?php if ($wa): ?><button type="button" class="btn js-wa" data-tel="<?= h($wa) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar no WhatsApp</button><?php endif; ?>
           <?php if ($x['email']): ?><button type="button" class="btn2 js-mail" data-email="<?= h($x['email']) ?>" data-tipo="<?= $x['tipo'] ?>" data-id="<?= (int)$x['id'] ?>">Enviar por e-mail</button><?php endif; ?>
+          <form method="post" class="<?= $verOcultos ? '' : 'js-ocultar ' ?>ml-auto">
+            <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
+            <input type="hidden" name="acao" value="<?= $verOcultos ? 'restaurar' : 'ocultar' ?>">
+            <input type="hidden" name="tipo" value="<?= h($x['tipo']) ?>">
+            <input type="hidden" name="id" value="<?= (int)$x['id'] ?>">
+            <input type="hidden" name="dias" value="<?= (int)$dias ?>">
+            <input type="hidden" name="todos" value="<?= $mostrarContatados ? 1 : '' ?>">
+            <input type="hidden" name="ocultos" value="<?= $verOcultos ? 1 : '' ?>">
+            <button class="btn2 !py-1.5 text-navy/60" title="<?= $verOcultos ? 'Trazer de volta para a lista' : 'Ocultar este registro (dá para restaurar depois)' ?>"><?= $verOcultos ? '↩ Restaurar' : '🗑 Ocultar' ?></button>
+          </form>
         </div>
       </div>
     </article>
@@ -468,6 +500,11 @@ cabecalho($abas[$aba]);
       fetch('?aba=recuperacao', { method: 'POST', body: d, credentials: 'same-origin' });
       var art = b.closest('article'); art.style.opacity = '.6';
     }
+    document.querySelectorAll('form.js-ocultar').forEach(function (f) {
+      f.addEventListener('submit', function (e) {
+        if (!confirm('Ocultar este registro da lista de recuperação? Nada é apagado: dá para restaurar em "Ver os ocultados".')) e.preventDefault();
+      });
+    });
     document.querySelectorAll('.js-wa').forEach(function (b) {
       b.addEventListener('click', function () {
         var t = b.closest('article').querySelector('.js-msg').value;
