@@ -3,6 +3,7 @@
 require __DIR__ . '/lib.php';
 require __DIR__ . '/meta.php';
 require __DIR__ . '/kiwify_api.php';
+require __DIR__ . '/diagnostico_lib.php';
 exigir_login();
 
 $abas = ['paginas' => 'Landing pages', 'links' => 'Links', 'campanhas' => 'Campanhas', 'vendas' => 'Vendas', 'recuperacao' => 'Recuperação de carrinho', 'recusados' => 'Cartão recusado', 'ajustes' => 'Ajustes'];
@@ -44,6 +45,7 @@ function link_aba(string $a, array $extra = []): string
 
 // Ajustes (salvar)
 $aviso = '';
+$diagApi = null;
 if ($aba === 'ajustes' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     conferir_form();
     $acao = $_POST['acao'] ?? '';
@@ -78,6 +80,21 @@ if ($aba === 'ajustes' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!password_verify((string)($_POST['atual'] ?? ''), (string)ajuste('senha_hash'))) { registrar_tentativa('ajustes'); $aviso = 'Para trocar o e-mail, digite a sua senha atual.'; }
         elseif (email_valido($e)) { salvar_ajuste('email', $e); salvar_ajuste('usuario', $e); $aviso = 'E-mail salvo. A partir de agora, entre com ' . $e . '.'; }
         else $aviso = 'E-mail inválido.';
+    } elseif ($acao === 'sondar_api') {
+        if (passou_limite('sondar_api', 10, 3600)) { $aviso = 'Você já consultou várias vezes na última hora. Espere um pouco.'; }
+        else {
+            contar_limite('sondar_api');
+            $r = consultar_venda_api(trim((string)($_POST['pedido_api'] ?? '')));
+            if (isset($r['erro'])) $aviso = $r['erro'];
+            else { $diagApi = varrer_corpo($r['dados']); $diagApi['id'] = trim((string)$_POST['pedido_api']); }
+        }
+    } elseif ($acao === 'log_desligar') {
+        salvar_ajuste('log_webhook', 'off');
+        db()->exec('DELETE FROM webhook_corpos');
+        $aviso = 'Registro desligado e apagado.';
+    } elseif ($acao === 'log_ligar') {
+        salvar_ajuste('log_webhook', 'on');
+        $aviso = 'Registro ligado.';
     } elseif ($acao === 'senha') {
         $atual = (string)($_POST['atual'] ?? '');
         $nova = (string)($_POST['nova'] ?? '');
@@ -976,6 +993,67 @@ cabecalho($abas[$aba]);
       <label class="grid gap-1 text-sm font-semibold text-navy w-full sm:w-80">E-mail <input name="email" type="email" required value="<?= h(ajuste('email')) ?>"></label>
       <label class="grid gap-1 text-sm font-semibold text-navy w-full sm:w-auto">Senha atual <input name="atual" type="password" required autocomplete="current-password"></label>
       <button class="btn !py-2">Salvar</button>
+    </form>
+  </section>
+
+  <?php
+    $logOn = log_webhook_ligado();
+    $logs = q("SELECT id, recebido_em, origem, pedido, evento, corpo FROM webhook_corpos ORDER BY id DESC LIMIT 10");
+    $logTotal = (int)q("SELECT COUNT(*) n FROM webhook_corpos")[0]['n'];
+    $ultimoPedido = '';
+    foreach ($logs as $lg) if ($lg['pedido'] !== '') { $ultimoPedido = $lg['pedido']; break; }
+    $mostraAchados = function (array $r): string {
+        if (!$r['achados']) return '<span class="text-navy/60">Nenhum campo com a pergunta ou com as respostas.</span>';
+        $o = '';
+        foreach ($r['achados'] as $a) $o .= '<div><span class="font-bold">' . h($a['tipo']) . '</span> em <code class="bg-mint/50 px-1 rounded">' . h($a['caminho']) . '</code>: «' . h($a['valor']) . '»</div>';
+        return $o;
+    };
+  ?>
+  <section class="card p-5 sm:p-6">
+    <h2 class="font-display text-2xl text-navy">6. Diagnóstico: pergunta do checkout</h2>
+    <p class="mt-2 text-sm text-navy/70">Descobre em qual campo a Kiwify manda a resposta de "Você atua na área pública?". O corpo de cada aviso fica guardado só no servidor (CPF, endereço e cartão são trocados por [oculto]); aqui aparecem só os <strong>nomes dos campos</strong> e a resposta, nunca os dados do comprador.</p>
+    <p class="mt-2 text-sm"><?= $logOn ? '<span class="font-bold text-leaf">Registro ligado</span> até ' . h(date('d/m/Y', strtotime(LOG_WEBHOOK_ATE))) . ' (depois disso para sozinho).' : '<span class="font-bold text-coral">Registro desligado.</span>' ?>
+      <?= numero($logTotal) ?> aviso(s) guardado(s), os últimos <?= (int)LOG_WEBHOOK_DIAS_GUARDADOS ?> dias.</p>
+
+    <?php if ($logs): ?>
+    <div class="mt-4 overflow-x-auto">
+      <table class="t">
+        <tr><th>Quando</th><th>Evento</th><th>Pedido</th><th>Onde está a resposta</th></tr>
+        <?php foreach ($logs as $lg): $r = varrer_corpo(json_decode((string)$lg['corpo'], true) ?: []); ?>
+          <tr>
+            <td class="whitespace-nowrap"><?= date('d/m H:i', strtotime($lg['recebido_em'])) ?></td>
+            <td><?= h($lg['evento'] ?: '—') ?></td>
+            <td class="text-xs"><code><?= h($lg['pedido'] ?: '—') ?></code></td>
+            <td class="text-sm"><?= $mostraAchados($r) ?>
+              <details class="mt-1"><summary class="text-xs underline cursor-pointer text-navy/60">ver só os nomes dos campos</summary>
+                <?php if ($r['parecidos']): ?><p class="text-xs mt-1"><strong>Campos com nome de formulário:</strong> <?= h(implode(', ', $r['parecidos'])) ?></p><?php endif; ?>
+                <p class="text-xs mt-1 break-words text-navy/70"><?= h(implode(' · ', array_slice($r['chaves'], 0, 250))) ?></p></details></td>
+          </tr>
+        <?php endforeach; ?>
+      </table>
+    </div>
+    <?php endif; ?>
+
+    <form method="post" class="mt-5 flex flex-wrap gap-2 items-end">
+      <input type="hidden" name="csrf" value="<?= h(token_form()) ?>"><input type="hidden" name="acao" value="sondar_api">
+      <label class="grid gap-1 text-sm font-semibold text-navy w-full sm:w-96">Consultar a API da Kiwify para um pedido (número do pedido)
+        <input name="pedido_api" value="<?= h($_POST['pedido_api'] ?? $ultimoPedido) ?>" placeholder="o número da coluna Pedido" maxlength="64"></label>
+      <button class="btn !py-2">Consultar</button>
+    </form>
+    <?php if ($diagApi): ?>
+      <div class="mt-3 rounded-xl bg-cream p-4 text-sm">
+        <p class="font-bold text-navy">Resposta da API para o pedido <code><?= h($diagApi['id']) ?></code>:</p>
+        <div class="mt-1"><?= $mostraAchados($diagApi) ?></div>
+        <details class="mt-2"><summary class="text-xs underline cursor-pointer text-navy/60">ver só os nomes dos campos</summary>
+          <?php if ($diagApi['parecidos']): ?><p class="text-xs mt-1"><strong>Campos com nome de formulário:</strong> <?= h(implode(', ', $diagApi['parecidos'])) ?></p><?php endif; ?>
+          <p class="text-xs mt-1 break-words text-navy/70"><?= h(implode(' · ', array_slice($diagApi['chaves'], 0, 250))) ?></p></details>
+      </div>
+    <?php endif; ?>
+
+    <form method="post" class="mt-4" onsubmit="return confirm('Desligar o registro e apagar tudo o que foi guardado?')">
+      <input type="hidden" name="csrf" value="<?= h(token_form()) ?>">
+      <?php if ($logOn): ?><input type="hidden" name="acao" value="log_desligar"><button class="btn2 !py-1.5 text-sm">Desligar e apagar o registro</button>
+      <?php else: ?><input type="hidden" name="acao" value="log_ligar"><button class="btn2 !py-1.5 text-sm">Ligar o registro de novo</button><?php endif; ?>
     </form>
   </section>
 <?php endif; ?>

@@ -3,6 +3,7 @@
 // Guarda: nome, e-mail, WhatsApp e dados da compra. Não guarda CPF nem endereço.
 require __DIR__ . '/lib.php';
 require __DIR__ . '/vendas_lib.php';
+require __DIR__ . '/diagnostico_lib.php';
 header('Cache-Control: no-store');
 
 function registrar_aviso(?string $pedido, ?string $evento, bool $aceito, string $motivo): void
@@ -37,6 +38,8 @@ if (!is_array($d)) {
     http_response_code(400);
     exit;
 }
+// Registro temporário do corpo completo (só avisos com assinatura válida), para descobrir onde vêm as respostas do checkout.
+registrar_corpo('webhook', (string)(pega($d, 'order_id') ?? pega($d, 'order', 'order_id') ?? ''), (string)(pega($d, 'webhook_event_type') ?? pega($d, 'order', 'webhook_event_type') ?? ''), $d);
 if (isset($d['order']) && is_array($d['order'])) $d = $d['order'];
 
 $pedido = (string)(pega($d, 'order_id') ?? pega($d, 'order_ref') ?? '');

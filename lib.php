@@ -100,6 +100,8 @@ function db(): PDO
         );
         CREATE TABLE IF NOT EXISTS cache (chave TEXT PRIMARY KEY, valor TEXT, atualizado_em INTEGER);
         CREATE TABLE IF NOT EXISTS tentativas (ip TEXT, quando INTEGER);
+        CREATE TABLE IF NOT EXISTS webhook_corpos (id INTEGER PRIMARY KEY AUTOINCREMENT, recebido_em TEXT, origem TEXT, pedido TEXT, evento TEXT, corpo TEXT);
+        CREATE INDEX IF NOT EXISTS ix_webhook_corpos ON webhook_corpos(recebido_em);
         CREATE TABLE IF NOT EXISTS limites (chave TEXT NOT NULL, quando INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS ix_limites ON limites(chave, quando);
         CREATE TABLE IF NOT EXISTS carrinhos (
